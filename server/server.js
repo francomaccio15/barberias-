@@ -49,20 +49,45 @@ app.post("/api/login", (req, res) => {
   if (typeof username !== "string" || typeof password !== "string") {
     return res.status(400).json({ error: "usuario y contraseña requeridos" });
   }
-  const token = auth.login(username, password);
-  if (!token) return res.status(401).json({ error: "usuario o contraseña incorrectos" });
-  res.json({ token, username });
+  const session = auth.login(username, password);
+  if (!session) return res.status(401).json({ error: "usuario o contraseña incorrectos" });
+  res.json({ token: session.token, username, role: session.role });
 });
 
 app.post("/api/logout", (req, res) => {
-  const header = req.get("authorization") || "";
-  const token = header.startsWith("Bearer ") ? header.slice(7) : null;
+  const token = auth.tokenFromReq(req);
   if (token) auth.logout(token);
   res.json({ ok: true });
 });
 
 app.get("/api/me", auth.middleware, (req, res) => {
-  res.json({ username: req.adminUsername });
+  res.json({ username: req.authUser, role: req.authRole });
+});
+
+app.get("/api/admin/employees", auth.middleware, auth.requireAdmin, (req, res) => {
+  res.json({ employees: auth.listEmployees() });
+});
+
+app.post("/api/admin/employees", auth.middleware, auth.requireAdmin, async (req, res) => {
+  const { username, password } = req.body || {};
+  if (typeof username !== "string" || typeof password !== "string" || !username.trim() || !password) {
+    return res.status(400).json({ error: "usuario y contraseña requeridos" });
+  }
+  try {
+    await auth.createEmployee(username.trim(), password);
+    res.json({ username: username.trim() });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+app.delete("/api/admin/employees/:username", auth.middleware, auth.requireAdmin, async (req, res) => {
+  try {
+    await auth.deleteEmployee(req.params.username);
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(404).json({ error: e.message });
+  }
 });
 
 app.get("/api/kv", auth.middleware, (req, res) => {
@@ -90,7 +115,7 @@ app.put("/api/kv/:key", auth.middleware, async (req, res, next) => {
   }
 });
 
-app.delete("/api/kv/:key", auth.middleware, async (req, res, next) => {
+app.delete("/api/kv/:key", auth.middleware, auth.requireAdmin, async (req, res, next) => {
   const key = req.params.key;
   delete store[key];
   try {

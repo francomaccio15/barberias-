@@ -247,11 +247,12 @@ tbody tr.clickable:hover{background:rgba(201,162,75,.06)}
       <button data-nav="clients"><span class="ic">✂</span><span class="lbl">Clientes</span></button>
       <button data-nav="agenda"><span class="ic">▦</span><span class="lbl">Agenda</span></button>
       <button data-nav="queries"><span class="ic">◎</span><span class="lbl">Consultas</span></button>
+      <button data-nav="employees" id="nav-employees" style="display:none"><span class="ic">⚉</span><span class="lbl">Empleados</span></button>
     </nav>
     <div class="side-foot">
       <div id="admin-note" class="faint" style="font-size:11.5px;margin-bottom:8px"></div>
       <button data-action="export">⤓ Exportar copia (JSON)</button>
-      <button data-action="reset">⟲ Reiniciar base de datos</button>
+      <button data-action="reset" id="reset-btn">⟲ Reiniciar base de datos</button>
       <button data-action="logout">⎋ Cerrar sesión</button>
       <div id="storage-note">Datos guardados de forma persistente.</div>
     </div>
@@ -282,10 +283,11 @@ tbody tr.clickable:hover{background:rgba(201,162,75,.06)}
   const API_ROOT = window.BARBERIA_API_ROOT || new URLSearchParams(location.search).get("apiRoot") || "/api";
   const TOKEN_KEY = "barberia:admin:token";
   const USER_KEY = "barberia:admin:username";
+  const ROLE_KEY = "barberia:admin:role";
 
   const getToken = ()=> localStorage.getItem(TOKEN_KEY);
-  const setSession = (token,username)=>{ localStorage.setItem(TOKEN_KEY,token); localStorage.setItem(USER_KEY,username); };
-  const clearSession = ()=>{ localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(USER_KEY); };
+  const setSession = (token,username,role)=>{ localStorage.setItem(TOKEN_KEY,token); localStorage.setItem(USER_KEY,username); localStorage.setItem(ROLE_KEY,role); };
+  const clearSession = ()=>{ localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(USER_KEY); localStorage.removeItem(ROLE_KEY); };
 
   async function authFetch(path,opts={}){
     const token=getToken();
@@ -300,22 +302,38 @@ tbody tr.clickable:hover{background:rgba(201,162,75,.06)}
 
   window.BarberiaAuth = {
     getUsername:()=>localStorage.getItem(USER_KEY),
+    getRole:()=>localStorage.getItem(ROLE_KEY),
     isLoggedIn:()=>!!getToken(),
     async login(username,password){
       const r=await fetch(API_ROOT+"/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username,password})});
       if(!r.ok){ const e=await r.json().catch(()=>({})); throw new Error(e.error||"No se pudo iniciar sesión"); }
       const data=await r.json();
-      setSession(data.token,data.username);
-      return data.username;
+      setSession(data.token,data.username,data.role);
+      return data;
     },
     async verify(){
       if(!getToken()) return null;
-      try{ const r=await authFetch("/me"); if(!r.ok) return null; return (await r.json()).username; }
+      try{ const r=await authFetch("/me"); if(!r.ok) return null; return r.json(); }
       catch(e){ return null; }
     },
     async logout(){
       try{ await authFetch("/logout",{method:"POST"}); }catch(e){}
       clearSession();
+    },
+    async listEmployees(){
+      const r=await authFetch("/admin/employees");
+      if(!r.ok) throw new Error("No se pudo obtener la lista de empleados");
+      return (await r.json()).employees;
+    },
+    async createEmployee(username,password){
+      const r=await authFetch("/admin/employees",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username,password})});
+      if(!r.ok){ const e=await r.json().catch(()=>({})); throw new Error(e.error||"No se pudo crear el empleado"); }
+      return r.json();
+    },
+    async deleteEmployee(username){
+      const r=await authFetch("/admin/employees/"+encodeURIComponent(username),{method:"DELETE"});
+      if(!r.ok){ const e=await r.json().catch(()=>({})); throw new Error(e.error||"No se pudo eliminar el empleado"); }
+      return r.json();
     }
   };
 
@@ -439,15 +457,17 @@ function toast(msg,kind="ok"){
 }
 
 /* ============ router ============ */
-const TITLES={dashboard:"Panel",clients:"Clientes",agenda:"Agenda",queries:"Consultas"};
+const TITLES={dashboard:"Panel",clients:"Clientes",agenda:"Agenda",queries:"Consultas",employees:"Empleados"};
 function go(view){
+  if(view==="employees" && window.BarberiaAuth.getRole()!=="admin") view="dashboard";
   state.view=view; state.clientId=null; state.compare=[];
   document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("on",b.dataset.nav===view));
   document.getElementById("view-title").textContent=TITLES[view];
   const sb=document.getElementById("search-box"); sb.style.display=(view==="clients")?"block":"none";
   const pa=document.getElementById("primary-action");
-  const labels={dashboard:"+ Nuevo cliente",clients:"+ Nuevo cliente",agenda:"+ Nuevo turno",queries:"+ Nuevo cliente"};
-  pa.textContent=labels[view]||"+ Nuevo"; pa.dataset.kind=(view==="agenda")?"appt":"client";
+  const labels={dashboard:"+ Nuevo cliente",clients:"+ Nuevo cliente",agenda:"+ Nuevo turno",queries:"+ Nuevo cliente",employees:"+ Nuevo empleado"};
+  const kinds={agenda:"appt",employees:"employee"};
+  pa.textContent=labels[view]||"+ Nuevo"; pa.dataset.kind=kinds[view]||"client";
   render();
 }
 async function render(){
@@ -456,6 +476,7 @@ async function render(){
   if(state.view==="clients") return state.clientId?renderClientDetail(v):renderClientList(v);
   if(state.view==="agenda") return renderAgenda(v);
   if(state.view==="queries") return renderQueries(v);
+  if(state.view==="employees") return renderEmployees(v);
 }
 
 /* ============ DASHBOARD ============ */
@@ -687,6 +708,62 @@ function queryResultHTML(id){
   return wrap("");
 }
 
+/* ============ EMPLEADOS (solo admin) ============ */
+async function renderEmployees(v){
+  v.innerHTML=`<div class="card"><div class="empty"><div class="ico">◷</div><div class="t">Cargando…</div></div></div>`;
+  let employees;
+  try{ employees=await window.BarberiaAuth.listEmployees(); }
+  catch(e){ v.innerHTML=emptyBlock("⚠","No se pudo cargar la lista de empleados"); return; }
+  if(!employees.length){
+    v.innerHTML=emptyBlock("⚉","Todavía no hay empleados",`<button class="btn primary" data-action="new-employee">+ Nuevo empleado</button>`);
+    return;
+  }
+  v.innerHTML=`<div class="faint" style="font-size:13px;margin-bottom:14px">${employees.length} empleado${employees.length!==1?"s":""}</div>
+  <div class="tbl-wrap"><table><thead><tr><th>Usuario</th><th>Rol</th><th></th></tr></thead><tbody>
+    ${employees.map(u=>`<tr><td><div class="who"><div class="av">${esc(u.slice(0,2).toUpperCase())}</div><div class="nm">${esc(u)}</div></div></td><td class="muted">Empleado</td><td style="text-align:right"><button class="btn sm ghost" data-action="delete-employee" data-id="${esc(u)}">✕ Eliminar</button></td></tr>`).join("")}
+  </tbody></table></div>`;
+}
+function employeeForm(){
+  openModal(`
+    <div class="modal-h"><h3>Nuevo empleado</h3><button class="x" data-action="close">×</button></div>
+    <form id="employee-form"><div class="modal-b">
+      <div class="form-grid">
+        <div class="fg full"><label>Usuario</label><input name="username" autocomplete="off" required></div>
+        <div class="fg full"><label>Contraseña</label><input name="password" type="password" autocomplete="new-password" required></div>
+      </div>
+      <div id="employee-form-error" class="err" style="display:none;margin-top:14px"></div>
+    </div>
+    <div class="modal-f"><button type="button" class="btn ghost" data-action="close">Cancelar</button><button type="submit" class="btn primary">Crear empleado</button></div>
+    </form>`);
+  document.getElementById("employee-form").addEventListener("submit",async ev=>{
+    ev.preventDefault();
+    const fd=new FormData(ev.target);
+    const btn=ev.target.querySelector("button[type=submit]");
+    btn.disabled=true;
+    try{
+      await window.BarberiaAuth.createEmployee(fd.get("username").trim(),fd.get("password"));
+      closeModal(); toast("Empleado creado"); renderEmployees(document.getElementById("view"));
+    }catch(e){
+      const err=document.getElementById("employee-form-error"); err.textContent=e.message; err.style.display="block";
+    }finally{
+      btn.disabled=false;
+    }
+  });
+}
+function deleteEmployeeConfirm(username){
+  openModal(`<div class="modal-h"><h3>Eliminar empleado</h3><button class="x" data-action="close">×</button></div>
+    <div class="modal-b"><p>Esto elimina el acceso de <b>${esc(username)}</b> de forma permanente.</p></div>
+    <div class="modal-f"><button class="btn ghost" data-action="close">Cancelar</button><button class="btn danger" id="confirm-delete-employee">Sí, eliminar</button></div>`);
+  document.getElementById("confirm-delete-employee").addEventListener("click",async()=>{
+    try{
+      await window.BarberiaAuth.deleteEmployee(username);
+      closeModal(); toast("Empleado eliminado"); renderEmployees(document.getElementById("view"));
+    }catch(e){
+      toast(e.message,"err");
+    }
+  });
+}
+
 /* ============ MODALS / FORMS ============ */
 function openModal(html,wide=false){
   const root=document.getElementById("modal-root");
@@ -856,8 +933,10 @@ document.addEventListener("click",async e=>{
   else if(a==="export") exportJSON();
   else if(a==="reset") resetAll();
   else if(a==="logout"){ await window.BarberiaAuth.logout(); location.reload(); }
+  else if(a==="new-employee") employeeForm();
+  else if(a==="delete-employee") deleteEmployeeConfirm(id);
 });
-document.getElementById("primary-action").addEventListener("click",()=>{ const kind=document.getElementById("primary-action").dataset.kind; if(kind==="appt") apptForm(null); else clientForm(null); });
+document.getElementById("primary-action").addEventListener("click",()=>{ const kind=document.getElementById("primary-action").dataset.kind; if(kind==="appt") apptForm(null); else if(kind==="employee") employeeForm(); else clientForm(null); });
 document.getElementById("search").addEventListener("input",e=>{ state.search=e.target.value; if(state.view==="clients"&&!state.clientId) renderClientList(document.getElementById("view")); });
 document.addEventListener("keydown",e=>{ if(e.key==="Escape"){ closeModal(); document.querySelector(".lightbox")?.remove(); } });
 
@@ -910,10 +989,12 @@ function showLoginScreen(errorMsg){
   const err=document.getElementById("login-error");
   if(errorMsg){ err.textContent=errorMsg; err.style.display="block"; } else { err.style.display="none"; }
 }
-async function showLoggedIn(username){
+async function showLoggedIn(username,role){
   document.getElementById("login-screen").style.display="none";
   document.getElementById("app").style.display="";
-  const note=document.getElementById("admin-note"); if(note) note.textContent="Conectado como "+username;
+  const note=document.getElementById("admin-note"); if(note) note.textContent="Conectado como "+username+(role==="admin"?" (admin)":"");
+  const navEmployees=document.getElementById("nav-employees"); if(navEmployees) navEmployees.style.display=(role==="admin")?"":"none";
+  const resetBtn=document.getElementById("reset-btn"); if(resetBtn) resetBtn.style.display=(role==="admin")?"":"none";
   try{
     await loadDB();
     go("dashboard");
@@ -928,8 +1009,8 @@ document.getElementById("login-form").addEventListener("submit",async ev=>{
   const btn=ev.target.querySelector("button[type=submit]");
   btn.disabled=true;
   try{
-    const username=await window.BarberiaAuth.login(fd.get("username"),fd.get("password"));
-    await showLoggedIn(username);
+    const data=await window.BarberiaAuth.login(fd.get("username"),fd.get("password"));
+    await showLoggedIn(data.username,data.role);
   }catch(e){
     showLoginScreen(e.message||"No se pudo iniciar sesión");
   }finally{
@@ -940,8 +1021,8 @@ window.addEventListener("barberia:session-expired",()=>{ showLoginScreen("Tu ses
 
 /* ============ boot ============ */
 (async function(){
-  const username=await window.BarberiaAuth.verify();
-  if(username) await showLoggedIn(username);
+  const me=await window.BarberiaAuth.verify();
+  if(me) await showLoggedIn(me.username,me.role);
   else showLoginScreen();
 })();
 </script>

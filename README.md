@@ -7,14 +7,19 @@ Sistema propio de gestión para barbería. Frontend de un solo archivo HTML (Jav
 - [`barberia-crm.html`](barberia-crm.html) — la app completa (UI + lógica + estilos).
 - [`server/`](server/) — backend de persistencia y autenticación (Node/Express).
 
-## Acceso de administradores
+## Acceso de administradores y empleados
 
-El panel está protegido: hay que iniciar sesión con usuario y contraseña de administrador antes de ver cualquier dato.
+El panel está protegido: hay que iniciar sesión antes de ver cualquier dato. Hay dos roles:
 
-- El primer arranque del backend en un servidor nuevo crea el primer administrador a partir de las variables de entorno `ADMIN_USERNAME` y `ADMIN_PASSWORD` (una única vez — si ya existe algún administrador guardado, estas variables se ignoran).
-- Las contraseñas se guardan hasheadas (`scrypt`, con sal aleatoria por usuario) en `server/data/admins.json`, nunca en texto plano.
-- El login devuelve un token de sesión válido por 12 horas, que protege también la API de datos (`/api/kv/*`) — sin token válido, la API responde 401.
-- Para agregar más administradores más adelante, hay que sumar un pequeño script o endpoint de administración (todavía no existe una UI para esto).
+- **admin**: acceso completo, incluyendo el módulo **Empleados** (crear/eliminar cuentas de empleados) y **Reiniciar base de datos**.
+- **empleado**: usa el CRM normalmente (clientes, agenda, cortes, consultas) pero no ve el módulo de Empleados ni puede reiniciar la base — el backend rechaza esas acciones (403) aunque se intente saltear la interfaz.
+
+Detalles:
+
+- El primer arranque del backend en un servidor nuevo crea el primer administrador a partir de las variables de entorno `ADMIN_USERNAME` y `ADMIN_PASSWORD` (una única vez — si ya existe algún usuario guardado, estas variables se ignoran).
+- Los administradores crean empleados desde el panel (**Empleados → + Nuevo empleado**), definiendo usuario y contraseña para cada uno.
+- Las contraseñas se guardan hasheadas (`scrypt`, con sal aleatoria por usuario) en `server/data/users.json`, nunca en texto plano.
+- El login devuelve un token de sesión válido por 12 horas, que protege también la API de datos (`/api/kv/*`) — sin token válido, la API responde 401. Al eliminar un empleado, su sesión activa se invalida al instante.
 
 ## Secciones
 
@@ -44,7 +49,7 @@ npm install
 PORT=3001 ALLOWED_ORIGIN=http://76.13.112.206 ADMIN_USERNAME=<usuario> ADMIN_PASSWORD=<contraseña> npm start
 ```
 
-Una vez creado ese primer administrador queda guardado en `server/data/admins.json`; en arranques posteriores ya no hace falta pasar `ADMIN_USERNAME`/`ADMIN_PASSWORD` (y conviene no dejarlos en variables de entorno permanentes).
+Una vez creado ese primer administrador queda guardado en `server/data/users.json`; en arranques posteriores ya no hace falta pasar `ADMIN_USERNAME`/`ADMIN_PASSWORD` (y conviene no dejarlos en variables de entorno permanentes). Los empleados se agregan después desde el propio panel, con la cuenta de administrador.
 
 Para que persista entre reinicios del servidor, correrlo con un supervisor de procesos (ej. `pm2 start server.js --name barberia-server` o un servicio de `systemd`).
 

@@ -11,3 +11,7 @@ barberia-backup*.json
 # Temporales
 *.tmp
 *.log
+
+# Backend
+server/node_modules/
+server/data/

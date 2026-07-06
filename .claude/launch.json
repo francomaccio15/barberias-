@@ -1,0 +1,18 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "barberia-backend",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["start", "--prefix", "server"],
+      "port": 3001
+    },
+    {
+      "name": "barberia-static",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["scripts/dev-static-server.js"],
+      "port": 8090,
+      "env": { "PORT": "8090" }
+    }
+  ]
+}

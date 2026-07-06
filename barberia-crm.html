@@ -249,23 +249,52 @@ tbody tr.clickable:hover{background:rgba(201,162,75,.06)}
 <div id="toast-root"></div>
 
 <script>
+/* Adaptador de almacenamiento contra el backend propio (server/).
+   Define window.storage ANTES de que el script principal decida si usa
+   memoria o un backend real, hablando el mismo contrato get/set/delete/list. */
+(function(){
+  "use strict";
+  const API_BASE = window.BARBERIA_API_BASE || new URLSearchParams(location.search).get("apiBase") || "/api/kv";
+  window.storage = {
+    async get(k){
+      const r=await fetch(API_BASE+"/"+encodeURIComponent(k));
+      if(r.status===404) return null;
+      if(!r.ok) throw new Error("storage get failed: "+r.status);
+      return r.json();
+    },
+    async set(k,v){
+      const r=await fetch(API_BASE+"/"+encodeURIComponent(k),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({value:v})});
+      if(!r.ok) throw new Error("storage set failed: "+r.status);
+      return r.json();
+    },
+    async delete(k){
+      await fetch(API_BASE+"/"+encodeURIComponent(k),{method:"DELETE"});
+      return {key:k,deleted:true};
+    },
+    async list(p=""){
+      const r=await fetch(API_BASE+"?prefix="+encodeURIComponent(p));
+      if(!r.ok) throw new Error("storage list failed: "+r.status);
+      return r.json();
+    }
+  };
+})();
+</script>
+<script>
 "use strict";
 
 /* ============ persistent storage layer ============ */
-const STORE = (window.storage) ? window.storage : (function(){
-  const mem={}; return {
-    async get(k){ return (k in mem)?{key:k,value:mem[k]}:null; },
-    async set(k,v){ mem[k]=v; return {key:k,value:v}; },
-    async delete(k){ delete mem[k]; return {key:k,deleted:true}; },
-    async list(p=""){ return {keys:Object.keys(mem).filter(x=>x.startsWith(p))}; }
-  };
-})();
-if(!window.storage){ const n=document.getElementById('storage-note'); if(n) n.textContent="Modo vista previa: los datos se reinician al recargar."; }
+const STORE = window.storage;
 
 const META_KEY="barberia:meta:v1";
 const IMG_PREFIX="barberia:img:";
 
+/* sget: uso general (ej. imágenes) — si falla, se trata como "no disponible"
+   sin abortar nada, porque perder una foto puntual no es grave. */
 async function sget(k){ try{ const r=await STORE.get(k); return r?r.value:null; }catch(e){ return null; } }
+/* sgetStrict: uso para la carga inicial de la base — un error de red NO se
+   trata como "no hay datos todavía", para no reseedear y pisar datos reales
+   por un corte de conexión pasajero. */
+async function sgetStrict(k){ const r=await STORE.get(k); return r?r.value:null; }
 async function sset(k,v){ try{ await STORE.set(k,v); return true; }catch(e){ console.error("save",e); toast("No se pudo guardar","err"); return false; } }
 async function sdel(k){ try{ await STORE.delete(k); }catch(e){} }
 
@@ -312,7 +341,7 @@ const getImg = id => id&&imgCache.has(id)?imgCache.get(id):null;
 /* ============ load / save ============ */
 async function saveMeta(){ const {...m}=DB; await sset(META_KEY,JSON.stringify(m)); }
 async function loadDB(){
-  const raw=await sget(META_KEY);
+  const raw=await sgetStrict(META_KEY);
   if(raw){ try{ DB=Object.assign(DB,JSON.parse(raw)); }catch(e){} }
   if(!DB._seeded){ await seed(); DB._seeded=true; await saveMeta(); }
 }
@@ -811,7 +840,12 @@ async function seed(){
 
 /* ============ boot ============ */
 (async function(){
-  await loadDB();
-  go("dashboard");
+  try{
+    await loadDB();
+    go("dashboard");
+  }catch(e){
+    console.error("boot",e);
+    document.getElementById("view").innerHTML=`<div class="card"><div class="empty"><div class="ico">⚠</div><div class="t">No se pudo conectar con el servidor de datos</div><p class="faint" style="margin-top:8px">Verificá la conexión y recargá la página. Por seguridad, no se cargaron datos de ejemplo.</p></div></div>`;
+  }
 })();
 </script>

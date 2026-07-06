@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git -C \"C:/Users/Lucas/Desktop/Proyecto Barberia\" status)",
+      "WebFetch(domain:76.13.112.206)"
+    ]
+  }
+}

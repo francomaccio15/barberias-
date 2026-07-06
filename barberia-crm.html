@@ -184,6 +184,17 @@ tbody tr.clickable:hover{background:rgba(201,162,75,.06)}
 .lightbox{position:fixed;inset:0;background:rgba(5,4,3,.92);display:flex;align-items:center;justify-content:center;z-index:200;padding:4vh;cursor:zoom-out;animation:fade .15s}
 .lightbox img{max-width:94vw;max-height:92vh;border-radius:10px;box-shadow:var(--shadow)}
 
+/* ---- login ---- */
+.login-screen{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(1200px 700px at 80% -10%,#231d16 0%,var(--ink) 55%);z-index:500}
+.login-card{background:var(--ink-2);border:1px solid var(--line);border-radius:var(--r);padding:32px 30px;width:100%;max-width:340px;box-shadow:var(--shadow)}
+.login-card .pole{height:5px;border-radius:4px;background:var(--pole);margin-bottom:16px;opacity:.9}
+.login-card h1{font-size:24px;text-transform:uppercase;letter-spacing:.06em}
+.login-card h1 b{color:var(--brass)}
+.login-card .sub{font-size:10.5px;letter-spacing:.28em;text-transform:uppercase;color:var(--bone-faint);margin:6px 0 22px}
+.login-card .fg{margin-top:12px}
+.login-card .fg:first-of-type{margin-top:0}
+.login-card .err{color:var(--oxblood-bright);margin-top:12px;font-size:12.5px}
+
 /* toast */
 #toast-root{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);z-index:300;display:flex;flex-direction:column;gap:8px;align-items:center}
 .toast{background:var(--ink-3);border:1px solid var(--brass-deep);color:var(--bone);padding:11px 18px;border-radius:11px;font-size:13px;font-weight:600;box-shadow:var(--shadow);animation:rise .2s}
@@ -213,7 +224,18 @@ tbody tr.clickable:hover{background:rgba(201,162,75,.06)}
 }
 </style>
 
-<div id="app">
+<div id="login-screen" class="login-screen" style="display:none">
+  <form id="login-form" class="login-card">
+    <div class="pole"></div>
+    <h1>La <b>Navaja</b></h1>
+    <div class="sub">Acceso administradores</div>
+    <div class="fg"><label>Usuario</label><input name="username" autocomplete="username" required></div>
+    <div class="fg"><label>Contraseña</label><input name="password" type="password" autocomplete="current-password" required></div>
+    <div id="login-error" class="err" style="display:none"></div>
+    <button type="submit" class="btn primary" style="width:100%;justify-content:center;margin-top:18px">Ingresar</button>
+  </form>
+</div>
+<div id="app" style="display:none">
   <aside class="sidebar">
     <div class="brand">
       <div class="pole"></div>
@@ -227,8 +249,10 @@ tbody tr.clickable:hover{background:rgba(201,162,75,.06)}
       <button data-nav="queries"><span class="ic">◎</span><span class="lbl">Consultas</span></button>
     </nav>
     <div class="side-foot">
+      <div id="admin-note" class="faint" style="font-size:11.5px;margin-bottom:8px"></div>
       <button data-action="export">⤓ Exportar copia (JSON)</button>
       <button data-action="reset">⟲ Reiniciar base de datos</button>
+      <button data-action="logout">⎋ Cerrar sesión</button>
       <div id="storage-note">Datos guardados de forma persistente.</div>
     </div>
   </aside>
@@ -249,30 +273,70 @@ tbody tr.clickable:hover{background:rgba(201,162,75,.06)}
 <div id="toast-root"></div>
 
 <script>
-/* Adaptador de almacenamiento contra el backend propio (server/).
-   Define window.storage ANTES de que el script principal decida si usa
-   memoria o un backend real, hablando el mismo contrato get/set/delete/list. */
+/* Adaptador de autenticación + almacenamiento contra el backend propio (server/).
+   Define window.storage y window.BarberiaAuth ANTES de que el script
+   principal arranque, hablando con /api/login, /api/logout, /api/me y
+   /api/kv (mismo contrato get/set/delete/list que ya esperaba la app). */
 (function(){
   "use strict";
-  const API_BASE = window.BARBERIA_API_BASE || new URLSearchParams(location.search).get("apiBase") || "/api/kv";
+  const API_ROOT = window.BARBERIA_API_ROOT || new URLSearchParams(location.search).get("apiRoot") || "/api";
+  const TOKEN_KEY = "barberia:admin:token";
+  const USER_KEY = "barberia:admin:username";
+
+  const getToken = ()=> localStorage.getItem(TOKEN_KEY);
+  const setSession = (token,username)=>{ localStorage.setItem(TOKEN_KEY,token); localStorage.setItem(USER_KEY,username); };
+  const clearSession = ()=>{ localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(USER_KEY); };
+
+  async function authFetch(path,opts={}){
+    const token=getToken();
+    const headers=Object.assign({},opts.headers||{}, token?{Authorization:"Bearer "+token}:{});
+    const r=await fetch(API_ROOT+path, Object.assign({},opts,{headers}));
+    if(r.status===401 && path!=="/login"){
+      clearSession();
+      window.dispatchEvent(new CustomEvent("barberia:session-expired"));
+    }
+    return r;
+  }
+
+  window.BarberiaAuth = {
+    getUsername:()=>localStorage.getItem(USER_KEY),
+    isLoggedIn:()=>!!getToken(),
+    async login(username,password){
+      const r=await fetch(API_ROOT+"/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username,password})});
+      if(!r.ok){ const e=await r.json().catch(()=>({})); throw new Error(e.error||"No se pudo iniciar sesión"); }
+      const data=await r.json();
+      setSession(data.token,data.username);
+      return data.username;
+    },
+    async verify(){
+      if(!getToken()) return null;
+      try{ const r=await authFetch("/me"); if(!r.ok) return null; return (await r.json()).username; }
+      catch(e){ return null; }
+    },
+    async logout(){
+      try{ await authFetch("/logout",{method:"POST"}); }catch(e){}
+      clearSession();
+    }
+  };
+
   window.storage = {
     async get(k){
-      const r=await fetch(API_BASE+"/"+encodeURIComponent(k));
+      const r=await authFetch("/kv/"+encodeURIComponent(k));
       if(r.status===404) return null;
       if(!r.ok) throw new Error("storage get failed: "+r.status);
       return r.json();
     },
     async set(k,v){
-      const r=await fetch(API_BASE+"/"+encodeURIComponent(k),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({value:v})});
+      const r=await authFetch("/kv/"+encodeURIComponent(k),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({value:v})});
       if(!r.ok) throw new Error("storage set failed: "+r.status);
       return r.json();
     },
     async delete(k){
-      await fetch(API_BASE+"/"+encodeURIComponent(k),{method:"DELETE"});
+      await authFetch("/kv/"+encodeURIComponent(k),{method:"DELETE"});
       return {key:k,deleted:true};
     },
     async list(p=""){
-      const r=await fetch(API_BASE+"?prefix="+encodeURIComponent(p));
+      const r=await authFetch("/kv?prefix="+encodeURIComponent(p));
       if(!r.ok) throw new Error("storage list failed: "+r.status);
       return r.json();
     }
@@ -791,6 +855,7 @@ document.addEventListener("click",async e=>{
   else if(a==="back-clients"){ state.clientId=null; render(); }
   else if(a==="export") exportJSON();
   else if(a==="reset") resetAll();
+  else if(a==="logout"){ await window.BarberiaAuth.logout(); location.reload(); }
 });
 document.getElementById("primary-action").addEventListener("click",()=>{ const kind=document.getElementById("primary-action").dataset.kind; if(kind==="appt") apptForm(null); else clientForm(null); });
 document.getElementById("search").addEventListener("input",e=>{ state.search=e.target.value; if(state.view==="clients"&&!state.clientId) renderClientList(document.getElementById("view")); });
@@ -838,8 +903,17 @@ async function seed(){
   );
 }
 
-/* ============ boot ============ */
-(async function(){
+/* ============ auth screens ============ */
+function showLoginScreen(errorMsg){
+  document.getElementById("app").style.display="none";
+  document.getElementById("login-screen").style.display="flex";
+  const err=document.getElementById("login-error");
+  if(errorMsg){ err.textContent=errorMsg; err.style.display="block"; } else { err.style.display="none"; }
+}
+async function showLoggedIn(username){
+  document.getElementById("login-screen").style.display="none";
+  document.getElementById("app").style.display="";
+  const note=document.getElementById("admin-note"); if(note) note.textContent="Conectado como "+username;
   try{
     await loadDB();
     go("dashboard");
@@ -847,5 +921,27 @@ async function seed(){
     console.error("boot",e);
     document.getElementById("view").innerHTML=`<div class="card"><div class="empty"><div class="ico">⚠</div><div class="t">No se pudo conectar con el servidor de datos</div><p class="faint" style="margin-top:8px">Verificá la conexión y recargá la página. Por seguridad, no se cargaron datos de ejemplo.</p></div></div>`;
   }
+}
+document.getElementById("login-form").addEventListener("submit",async ev=>{
+  ev.preventDefault();
+  const fd=new FormData(ev.target);
+  const btn=ev.target.querySelector("button[type=submit]");
+  btn.disabled=true;
+  try{
+    const username=await window.BarberiaAuth.login(fd.get("username"),fd.get("password"));
+    await showLoggedIn(username);
+  }catch(e){
+    showLoginScreen(e.message||"No se pudo iniciar sesión");
+  }finally{
+    btn.disabled=false;
+  }
+});
+window.addEventListener("barberia:session-expired",()=>{ showLoginScreen("Tu sesión expiró. Ingresá de nuevo."); });
+
+/* ============ boot ============ */
+(async function(){
+  const username=await window.BarberiaAuth.verify();
+  if(username) await showLoggedIn(username);
+  else showLoginScreen();
 })();
 </script>

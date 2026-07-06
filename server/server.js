@@ -3,11 +3,21 @@ const express = require("express");
 const cors = require("cors");
 const path = require("path");
 const fs = require("fs/promises");
+const { makeAuth } = require("./auth");
 
 const PORT = process.env.PORT || 3001;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
 const DATA_FILE = path.join(DATA_DIR, "store.json");
 const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || "*";
+
+// Semilla de administrador inicial: solo se usa la primera vez que se
+// arranca el servidor (si todavía no existe ningún admin guardado).
+// Configurar por variables de entorno, nunca hardcodear credenciales acá.
+const seedAdmins =
+  process.env.ADMIN_USERNAME && process.env.ADMIN_PASSWORD
+    ? [{ username: process.env.ADMIN_USERNAME, password: process.env.ADMIN_PASSWORD }]
+    : [];
+const auth = makeAuth({ dataDir: DATA_DIR, seedAdmins });
 
 let store = {};
 let writeQueue = Promise.resolve();
@@ -34,19 +44,40 @@ app.use(express.json({ limit: "15mb" }));
 
 app.get("/api/health", (req, res) => res.json({ ok: true }));
 
-app.get("/api/kv", (req, res) => {
+app.post("/api/login", (req, res) => {
+  const { username, password } = req.body || {};
+  if (typeof username !== "string" || typeof password !== "string") {
+    return res.status(400).json({ error: "usuario y contraseña requeridos" });
+  }
+  const token = auth.login(username, password);
+  if (!token) return res.status(401).json({ error: "usuario o contraseña incorrectos" });
+  res.json({ token, username });
+});
+
+app.post("/api/logout", (req, res) => {
+  const header = req.get("authorization") || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7) : null;
+  if (token) auth.logout(token);
+  res.json({ ok: true });
+});
+
+app.get("/api/me", auth.middleware, (req, res) => {
+  res.json({ username: req.adminUsername });
+});
+
+app.get("/api/kv", auth.middleware, (req, res) => {
   const prefix = req.query.prefix || "";
   const keys = Object.keys(store).filter((k) => k.startsWith(prefix));
   res.json({ keys });
 });
 
-app.get("/api/kv/:key", (req, res) => {
+app.get("/api/kv/:key", auth.middleware, (req, res) => {
   const key = req.params.key;
   if (!(key in store)) return res.status(404).json({ error: "not found" });
   res.json({ key, value: store[key] });
 });
 
-app.put("/api/kv/:key", async (req, res, next) => {
+app.put("/api/kv/:key", auth.middleware, async (req, res, next) => {
   const key = req.params.key;
   const value = req.body && req.body.value;
   if (typeof value !== "string") return res.status(400).json({ error: "value must be a string" });
@@ -59,7 +90,7 @@ app.put("/api/kv/:key", async (req, res, next) => {
   }
 });
 
-app.delete("/api/kv/:key", async (req, res, next) => {
+app.delete("/api/kv/:key", auth.middleware, async (req, res, next) => {
   const key = req.params.key;
   delete store[key];
   try {
@@ -75,11 +106,11 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: "internal error" });
 });
 
-loadStore()
+Promise.all([loadStore(), auth.load()])
   .then(() => {
     app.listen(PORT, () => console.log(`barberia-server escuchando en puerto ${PORT}`));
   })
   .catch((e) => {
-    console.error("No se pudo cargar el almacen de datos:", e);
+    console.error("No se pudo iniciar el servidor:", e);
     process.exit(1);
   });
